@@ -106,8 +106,8 @@ end
 function gen_ham_xxz(L::Int, J::Real, Delta::Real, J2::Real, g::Real, PBC::Bool, baza_int::Vector{Int}, indeks_odwrotny::Dict{Int, Int})
     #tworzenie macierzy Hamiltonianu
     ile_stanow = length(baza_int)
-    H = zeros(Float64, ile_stanow, ile_stanow)
-
+    H = spzeros(ComplexF64, ile_stanow, ile_stanow)
+        
     # Liczba połączeń między sąsiednimi spinami
     liczba_polaczen = L - 1
     if PBC == true && L > 2
@@ -173,7 +173,96 @@ function gen_ham_xxz(L::Int, J::Real, Delta::Real, J2::Real, g::Real, PBC::Bool,
         spin_srodek = (state >> bit_srodek) & 1
         H[i, i] += g * (spin_srodek - 0.5)
     end
+    # pomieniecie zerowych elemntów w zapiscie
+    dropzeros!(H)
     return H
+end
+
+# Generowanie operatorów prądu spinowego i prądu energii
+function gen_operatory_pradu(L::Int, J::Real, Delta::Real, PBC::Bool, baza_int::Vector{Int}, indeks_odwrotny::Dict{Int, Int})
+    ile_stanow = length(baza_int)
+    JS = spzeros(ComplexF64, ile_stanow, ile_stanow)
+    JE = spzeros(ComplexF64, ile_stanow, ile_stanow)
+    # Liczba połączeń dla prądu spinowego
+    liczba_polaczen = L - 1
+    if PBC == true && L > 2
+        liczba_polaczen += 1
+    end
+    # Zakres środkowego węzła dla prądu energii
+    srodek_min = 1
+    srodek_max = L - 2
+    #Wwarunek dla PBC
+    if PBC == true && L > 2
+        srodek_min = 0
+        srodek_max = L - 1
+    end
+    # Pętla po stanach bazowych
+    for i in 1:ile_stanow
+        state = baza_int[i]
+
+        # JS ############################################################
+        for bit_s in 0:(liczba_polaczen - 1)
+            bit_t = (bit_s + 1) % L
+            spin_s = (state >> bit_s) & 1
+            spin_t = (state >> bit_t) & 1
+            #hopping miedzy wezłami 
+            if spin_s != spin_t
+                new_state = state ⊻ ((1 << bit_s) | (1 << bit_t))
+                new_index = indeks_odwrotny[new_state]
+                JS[new_index, i] += 1im * J / 2 * (spin_t - spin_s)
+            end
+        end
+
+        # JE ############################################################
+        for bit_j in srodek_min:srodek_max
+            # Trzy sąsiednie węzły
+            bit_l = mod(bit_j - 1, L)
+            bit_r = mod(bit_j + 1, L)
+            spin_l = (state >> bit_l) & 1
+            spin_j = (state >> bit_j) & 1
+            spin_r = (state >> bit_r) & 1
+            # Wartości własne operatorów Sz
+            Sz_l = spin_l - 0.5
+            Sz_j = spin_j - 0.5
+            Sz_r = spin_r - 0.5
+            # S_l^- Sz_j S_r^+ - S_l^+ Sz_j S_r^-
+            if spin_l != spin_r
+                new_state = state ⊻ ((1 << bit_l) | (1 << bit_r))
+                new_index = indeks_odwrotny[new_state]
+                JE[new_index, i] += 1im * J^2 / 2 * Sz_j * (spin_l - spin_r)
+            end
+            # Delta * (S_l^+ S_j^- Sz_r - S_l^- S_j^+ Sz_r)
+            if spin_l != spin_j
+                new_state = state ⊻ ((1 << bit_l) | (1 << bit_j))
+                new_index = indeks_odwrotny[new_state]
+                JE[new_index, i] += 1im * J^2 * Delta / 2 * Sz_r * (spin_j - spin_l)
+            end
+            # Delta * (Sz_l S_j^+ S_r^- - Sz_l S_j^- S_r^+)
+            if spin_j != spin_r
+                new_state = state ⊻ ((1 << bit_j) | (1 << bit_r))
+                new_index = indeks_odwrotny[new_state]
+                JE[new_index, i] += 1im * J^2 * Delta / 2 * Sz_l * (spin_r - spin_j)
+            end
+        end
+    end
+    # pomieniecie zerowych elemntów w zapiscie
+    dropzeros!(JS)
+    dropzeros!(JE)
+    return JS, JE
+end
+
+# Obliczanie norm komutatorów Hamiltonianu z operatorami prądu
+function gen_normy_komutatorow(H, JS, JE, parametry)
+    H_sparse = sparse(H)
+    # Komutator z JS
+    komutator_JS = H_sparse * JS - JS * H_sparse
+    norma_JS = norm(komutator_JS)
+    # Komutator z JE
+    komutator_JE = H_sparse * JE - JE * H_sparse
+    norma_JE = norm(komutator_JE)
+    wyniki = [norma_JS norma_JE]
+    save_data(wyniki, "normy_komutatorow_$(parametry)")
+    return norma_JS, norma_JE
 end
 
 # Zapis do pliku .data
@@ -191,7 +280,35 @@ end
 
 ####################################################################################################################
 function main()
-    
+    # PARAMETRY UKŁADU
+    L = 14
+    J = 1.0
+    Delta = 0.75
+    J2 = 0.0
+    g = 0.0
+    hbd = 0.0
+    PBC = true
+    N_up = 7
+    mag = N_up - L / 2
+
+    parametry = "L$(L)_J$(J)_Delta$(Delta)_J2$(J2)_g$(g)_hbd$(hbd)_mag$(mag)_PBC$(PBC)" # Parametry do nazwy plików
+
+    baza_int, baza_bit, indeks_odwrotny = gen_baza_xxz(L; mag=mag)
+    H = gen_ham_xxz(L, J, Delta, J2, g, PBC, baza_int, indeks_odwrotny; hbd=hbd)
+
+    JS, JE = gen_operatory_pradu(L, J, Delta, PBC, baza_int, indeks_odwrotny)
+
+    println("Diagonalizacja JS")
+    wartosci_JS = eigvals(Hermitian(Matrix(JS)))
+    save_data(wartosci_JS, "widmo_JS_$(parametry)")
+
+    println("Diagonalizacja JE")
+    wartosci_JE = eigvals(Hermitian(Matrix(JE)))
+    save_data(wartosci_JE, "widmo_JE_$(parametry)")
+
+    # Obliczanie i zapisywanie norm komutatorów
+    norma_JS, norma_JE = gen_normy_komutatorow(H, JS, JE, parametry)
+
 end
 
 main()
