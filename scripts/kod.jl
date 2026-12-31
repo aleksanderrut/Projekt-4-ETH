@@ -343,9 +343,9 @@ function main()
     L = 15
     J = 1.0
     Delta = 0.75
-    J2 = 0.0
-    g = 0.0
-    hbd = 0.0
+    J2 = 1.0
+    g = 1.0
+    hbd = 0.1
     PBC = true
     mag = -2.5
     #mag = 0 # odpowiednik m=7 dla L=14 
