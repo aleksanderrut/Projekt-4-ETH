@@ -5,68 +5,6 @@ using Random
 using Statistics
 using SparseArrays
 
-# Losowanie rozkąłd jednostajny
-function losuj_punkty(N::Int, a::Real, b::Real)
-    punkty = a .+ (b - a) .* rand(N)
-    return punkty
-end
-
-# Obliczanie odstępów energetycznych
-function gen_s(E)
-    s = zeros(Float64, length(E) - 1)
-    for i in 1:length(s)
-        s[i] = E[i+1] - E[i]
-    end
-    return s
-end
-
-# Obliczanie gap ratio
-function gen_r(s)
-    r = zeros(Float64, length(s) - 1)
-    for i in 1:length(r)
-        r[i] = min(s[i], s[i+1]) / max(s[i], s[i+1])
-    end
-    return r
-end
-
-# Generowanie znormalizowanego histogramu
-function gen_histogram(dane, bin::Real)
-    N_bin = max(1, ceil(Int, maximum(dane) / bin)) # Liczba przedziałów histogramu
-    s_values = (collect(1:N_bin) .- 0.5) .* bin # Środki przedziałów
-
-    histogram = zeros(Float64, N_bin)
-    for x in dane
-        i = min(floor(Int, x / bin) + 1, N_bin)
-        histogram[i] += 1
-    end
-    histogram ./= length(dane) * bin # noramalizacja
-    return hcat(s_values, histogram)
-end
-
-# Wybór środkowych 85% widma energetycznego
-function wybierz_widmo(E, fraction::Real)
-    L = length(E)
-    if L == 2
-        return E
-    end
-    N_srodek = max(3, floor(Int, fraction * L))
-    i_min = (L - N_srodek) ÷ 2 + 1
-    i_max = i_min + N_srodek - 1
-    return E[i_min:i_max]
-end
-
-# Liczenie PR dla środkowych 80% widma
-function gen_PR(eigenvectors, fraction::Real)
-    L = size(eigenvectors, 2)
-
-    indeksy = wybierz_widmo(1:L, fraction) # Wybór środkowej części widma 80% tak wczesniej 
-    eigenvectors_srodek = eigenvectors[:, indeksy]
-
-    IPR = vec(sum(abs2.(eigenvectors_srodek).^2, dims=1)) # Liczenie IPR
-    PR = 1.0 ./ IPR # LLiczenie PR
-    return PR
-end
-
 # Generowanie bazy XXZ
 function gen_baza_xxz(L::Int; mag=:all)
     # Rozmiar bazy w zależności od trybu
@@ -267,129 +205,85 @@ function gen_normy_komutatorow(H, JS, JE, parametry)
 end
 
 # Generowanie operatorów A1 i A2
-function gen_operatory_A1_A2(L::Int, PBC::Bool, baza_int::Vector{Int},
-                            indeks_odwrotny::Dict{Int, Int})
-
-    D = length(baza_int)
-
-    A1 = spzeros(Float64, D, D)
-    A2 = spzeros(Float64, D, D)
-
+function gen_operatory_A1_A2(L::Int, PBC::Bool, baza_int::Vector{Int}, indeks_odwrotny::Dict{Int, Int})
+    ile_stanow = length(baza_int)
+    A1 = spzeros(Float64, ile_stanow, ile_stanow)
+    A2 = spzeros(Float64, ile_stanow, ile_stanow)
+    #ustalenie liczby połaczeń
     liczba_polaczen = L - 1
     if PBC && L > 2
         liczba_polaczen += 1
     end
-
-    for i in 1:D
+    # pętla po stanach
+    for i in 1:ile_stanow
         state = baza_int[i]
-
         for bit_s in 0:(liczba_polaczen - 1)
-
             bit_t = (bit_s + 1) % L
-
             spin_s = (state >> bit_s) & 1
             spin_t = (state >> bit_t) & 1
-
-            # A1 - człon oddziaływania
+            # A1
             A1[i, i] += (spin_s - 0.5) * (spin_t - 0.5)
-
-            # A2 - człon kinetyczny
+            # A2
             if spin_s != spin_t
                 new_state = state ⊻ ((1 << bit_s) | (1 << bit_t))
                 new_index = indeks_odwrotny[new_state]
-
                 A2[new_index, i] += 1.0
             end
         end
     end
-
     dropzeros!(A1)
     dropzeros!(A2)
-
     return A1, A2
 end
 
-
 # Uśrednianie wartości y w przedziałach zmiennej x
 function gen_srednie_okien(x, y, bin::Real)
-
-    if isempty(x)
-        return zeros(Float64, 0, 3)
-    end
-
-    # Wyznaczenie przedziałów
+    # Wyznaczenie przedziałów oś x
     indeksy = floor.(Int, x ./ bin .+ 0.5)
-
     k_min = minimum(indeksy)
     k_max = maximum(indeksy)
 
     liczba_okien = k_max - k_min + 1
-
     suma = zeros(Float64, liczba_okien)
     licznik = zeros(Int, liczba_okien)
 
     # Sumowanie elementów należących do poszczególnych przedziałów
     for i in eachindex(x)
-
         k = indeksy[i] - k_min + 1
-
         suma[k] += y[i]
         licznik[k] += 1
-
     end
 
-    # Środki przedziałów
-    srodki = (k_min:k_max) .* bin
-
-    # Wybór niepustych przedziałów
-    niepuste = licznik .> 0
-
+    srodki_przedzialow = (k_min:k_max) .* bin
+    niepuste = licznik .> 0 # zabezpieczenie przed dzielniem przez zero
     srednie = suma[niepuste] ./ licznik[niepuste]
 
-    return hcat(srodki[niepuste], srednie, licznik[niepuste])
+    return hcat(srodki_przedzialow[niepuste], srednie, licznik[niepuste])
 end
-
 
 # Obliczanie średniej |A_nm|^2, Gamma oraz K
 function gen_statystyki_pozadiagonalne(omega, A_nm, bin::Real; tol=1e-12)
+    indeksy_omega = floor.(Int, omega ./ bin .+ 0.5)
+    indeks_min = minimum(indeksy_omega)
+    indeks_max = maximum(indeksy_omega)
 
-    if isempty(omega)
-        return zeros(Float64, 0, 3), zeros(Float64, 0, 4)
-    end
-
-    # Wyznaczenie przedziałów omega
-    indeksy = floor.(Int, omega ./ bin .+ 0.5)
-
-    k_min = minimum(indeksy)
-    k_max = maximum(indeksy)
-
-    liczba_okien = k_max - k_min + 1
+    liczba_okien = indeks_max - indeks_min + 1
 
     suma_1 = zeros(Float64, liczba_okien)
     suma_2 = zeros(Float64, liczba_okien)
     suma_4 = zeros(Float64, liczba_okien)
 
     licznik = zeros(Int, liczba_okien)
-
     for i in eachindex(omega)
-
-        k = indeksy[i] - k_min + 1
-
-        a = abs(A_nm[i])
-
-        suma_1[k] += a
-        suma_2[k] += a^2
-        suma_4[k] += a^4
-
-        licznik[k] += 1
-
+        i_omega = indeksy_omega[i] - indeks_min + 1
+        suma_1[i_omega] += abs(A_nm[i])
+        suma_2[i_omega] += abs(A_nm[i])^2
+        suma_4[i_omega] += abs(A_nm[i])^4
+        licznik[i_omega] += 1
     end
 
-    # Pominięcie pustych przedziałów
-    niepuste = licznik .> 0
-
-    srodki = ((k_min:k_max) .* bin)[niepuste]
-
+    niepuste = licznik .> 0 # zabezpieczenie przed dzielniem przez zero
+    omega_srodki = ((indeks_min:indeks_max) .* bin)[niepuste]
     licznik = licznik[niepuste]
 
     # Obliczanie momentów
@@ -397,53 +291,35 @@ function gen_statystyki_pozadiagonalne(omega, A_nm, bin::Real; tol=1e-12)
     M2 = suma_2[niepuste] ./ licznik
     M4 = suma_4[niepuste] ./ licznik
 
-    Gamma = fill(NaN, length(srodki))
-    K = fill(NaN, length(srodki))
-
-    # Obliczanie Gamma i kurtozy
-    for i in eachindex(srodki)
-
+        # Obliczanie Gamma i K
+    Gamma = fill(NaN, length(omega_srodki))
+    K = fill(NaN, length(omega_srodki))
+    for i in eachindex(omega_srodki)
         if M1[i] > 0 && M2[i] > tol^2
-
             Gamma[i] = M2[i] / M1[i]^2
             K[i] = M4[i] / M2[i]^2
-
         end
     end
-
-    srednie = hcat(srodki, M2, licznik)
-    statystyki = hcat(srodki, Gamma, K, licznik)
-
+    srednie = hcat(omega_srodki, M2, licznik)
+    statystyki = hcat(omega_srodki, Gamma, K, licznik)
     return srednie, statystyki
 end
 
-
 # Generowanie znormalizowanego histogramu
 function gen_histogram_ETH(dane, liczba_binow::Int)
+    x_min = minimum(dane)
+    x_max = maximum(dane)
 
-    if isempty(dane)
-        return zeros(Float64, 0, 2)
-    end
-
-    # Symetryczny zakres histogramu
-    granica = max(maximum(abs, dane), 1e-12)
-
-    bin = 2 * granica / liczba_binow
-
-    srodki = -granica .+ ((1:liczba_binow) .- 0.5) .* bin
-
+    bin = (x_max - x_min) / liczba_binow
+    srodki = x_min .+ ((1:liczba_binow) .- 0.5) .* bin
     histogram = zeros(Float64, liczba_binow)
 
     for x in dane
-
-        i = floor(Int, (x + granica) / bin) + 1
+        i = floor(Int, (x - x_min) / bin) + 1
         i = clamp(i, 1, liczba_binow)
-
         histogram[i] += 1
-
     end
-
-    histogram ./= length(dane) * bin
+    histogram ./= length(dane) * bin #normalizacja histogramu
 
     return hcat(srodki, histogram)
 end
@@ -464,16 +340,15 @@ end
 ####################################################################################################################
 function main()
     # PARAMETRY UKŁADU
-    L = 14
+    L = 15
     J = 1.0
     Delta = 0.75
     J2 = 0.0
     g = 0.0
     hbd = 0.0
     PBC = true
-    N_up = 7
-    #mag = N_up - L / 2
-    mag = 0 # odpowiednik m=7 dla L=14 
+    mag = -2.5
+    #mag = 0 # odpowiednik m=7 dla L=14 
 
     # parametry = "L$(L)_J$(J)_Delta$(Delta)_J2$(J2)_g$(g)_hbd$(hbd)_mag$(mag)_PBC$(PBC)" # Parametry do nazwy plików
 
@@ -505,7 +380,6 @@ function main()
     omega_max = 0.1
 
     liczba_binow = 61
-    tol = 1e-12
 
     parametry = "L$(L)_J$(J)_Delta$(Delta)_J2$(J2)_g$(g)_hbd$(hbd)_mag$(mag)_PBC$(PBC)"
     # Generowanie pozostałych obserwabli
@@ -547,8 +421,8 @@ function main()
         #Podpunkty 2, 3 i 4 
         A_nm = [A_E[n, m] for (n, m) in pary] # zapisanie tych elementów z posczegolnych par
 
-        # Liczenie Gamma i K - punkt 3 
-        srednie_offdiag, statystyki = gen_statystyki_pozadiagonalne(omega, A_nm, bin_omega; tol=tol)
+        # Liczenie średenich z wyrazów poazadiagonalnych oraz Gamma i K - punkt 3 
+        srednie_offdiag, statystyki = gen_statystyki_pozadiagonalne(omega, A_nm, bin_omega)
 
 
         # PUNKT 1 ###################################################
@@ -569,7 +443,7 @@ function main()
         # PUNKT 4 ###################################################
         indeksy = (omega .>= omega_min) .& (omega .<= omega_max) # Dodatkowe ograniczenie omega
         A_nm_hist = A_nm[indeksy] # wyciecie wieksze o nowy warunek
-        if nazwa == "A3" || nazwa == "A4" # Wybór rzeczywista lub urojona
+        if nazwa == "A3" || nazwa == "A4" # Wybór rzeczywista lub urojona. Opertory z definicji czysto urojone
             dane = imag.(A_nm_hist)
         else
             dane = real.(A_nm_hist)
